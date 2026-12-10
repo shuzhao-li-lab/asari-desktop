@@ -1,0 +1,8 @@
+asari-metabolomics==2.1.18
+fastapi>=0.115
+uvicorn[standard]>=0.30
+platformdirs>=4
+pystray>=0.19
+pillow>=10
+# build only
+pyinstaller>=6.10

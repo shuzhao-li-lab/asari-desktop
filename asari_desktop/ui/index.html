@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Asari Desktop</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/plotly.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="logo">a</span> Asari Desktop</div>
+    <div class="meta" id="versions"></div>
+    <button class="ghost" id="quit-btn" title="Stop the local server">Quit</button>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <button class="primary wide" id="new-btn">+ New run</button>
+      <h3>Runs</h3>
+      <ul id="job-list"></ul>
+      <p class="empty" id="no-jobs">No runs yet.</p>
+    </aside>
+
+    <main>
+      <!-- New run form: same parameters as asari.app -->
+      <section id="new-view" hidden>
+        <h2>New asari run</h2>
+        <p class="hint">Data are processed on this computer. Files are read in place; nothing is uploaded.</p>
+        <form id="job-form">
+          <label>Folder of mzML files (centroided)
+            <div class="row">
+              <input name="input_dir" id="input_dir" required placeholder="/path/to/mzML/folder">
+              <button type="button" data-pick="input">Browse…</button>
+            </div>
+            <small id="scan-info"></small>
+          </label>
+
+          <label>Results folder
+            <div class="row">
+              <input name="output_dir" id="output_dir">
+              <button type="button" data-pick="output">Browse…</button>
+            </div>
+          </label>
+
+          <label>Project name
+            <input name="name" id="name" placeholder="defaults to the input folder name">
+          </label>
+
+          <div class="grid3">
+            <fieldset>
+              <legend>Ionization mode</legend>
+              <label class="inline"><input type="radio" name="ion_mode" value="positive" checked> Positive</label>
+              <label class="inline"><input type="radio" name="ion_mode" value="negative"> Negative</label>
+            </fieldset>
+            <fieldset>
+              <legend>Instrument</legend>
+              <label class="inline"><input type="radio" name="instrument_type" value="Orbitrap" checked> Orbitrap</label>
+              <label class="inline"><input type="radio" name="instrument_type" value="TOF"> TOF</label>
+            </fieldset>
+            <label>Mass precision (ppm)
+              <input type="number" name="ppm" value="5" min="1" max="100" step="1" required>
+            </label>
+          </div>
+
+          <details>
+            <summary>Advanced</summary>
+            <div class="grid3">
+              <label>CPU cores
+                <input type="number" name="cores" id="cores" min="1" placeholder="all">
+              </label>
+              <label class="inline check">
+                <input type="checkbox" name="diagnosis" checked> Keep RT alignment data (for the dashboard)
+              </label>
+            </div>
+          </details>
+
+          <div class="actions">
+            <button class="primary" type="submit">Start processing</button>
+            <span class="error" id="form-error"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- Job detail: status, live log, result dashboard -->
+      <section id="job-view" hidden>
+        <div class="job-head">
+          <div>
+            <h2 id="job-title"></h2>
+            <div class="sub" id="job-sub"></div>
+          </div>
+          <span class="badge" id="job-status"></span>
+        </div>
+        <div class="actions">
+          <button id="reveal-btn">Show results folder</button>
+          <button id="cancel-btn">Cancel</button>
+          <button id="delete-btn" class="danger-ghost">Delete…</button>
+        </div>
+        <p id="job-message" class="hint"></p>
+
+        <div id="dashboard" hidden>
+          <h3>Result dashboard</h3>
+          <p id="dash-desc"></p>
+          <div id="plot-scatter" class="plot tall"></div>
+          <div class="plot-grid">
+            <div id="plot-area" class="plot"></div>
+            <div id="plot-snr" class="plot"></div>
+            <div id="plot-shape" class="plot"></div>
+            <div id="plot-csel" class="plot"></div>
+          </div>
+          <div id="plot-rt" class="plot tall"></div>
+        </div>
+
+        <details id="log-box" open>
+          <summary>Processing log</summary>
+          <pre id="log"></pre>
+        </details>
+      </section>
+
+      <section id="welcome">
+        <h2>Welcome</h2>
+        <p>Asari processes LC-MS metabolomics data (mzML) into feature tables, on your own computer.</p>
+        <p>Start with <strong>+ New run</strong>.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

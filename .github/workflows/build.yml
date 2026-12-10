@@ -1,0 +1,133 @@
+# Builds and tests Asari Desktop installers on real Windows and macOS machines.
+#
+# Windows: builds the app and the Inno Setup installer, then tests
+#   1) the built app, 2) a silent install of setup.exe (with the tray icon), 3) silent uninstall.
+# macOS: builds the .app and .dmg on Apple Silicon and Intel, and tests the built app.
+# Each test processes the public MT02 dataset (8 mzML files) and requires all 8 files in the
+# feature table (see packaging/smoke_test.py).
+#
+# Artifacts are attached to each run; pushing a tag like v0.1.0 also creates a GitHub Release.
+
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  PYTHON_VERSION: "3.13"
+  TEST_DATA_URL: https://github.com/shuzhao-li-lab/data/raw/main/data/MT02Dataset.zip
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --upgrade pip
+          .venv\Scripts\pip install -r requirements.txt
+
+      - name: Ensure Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build app and installer
+        run: powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
+
+      - name: Get test data
+        run: |
+          Invoke-WebRequest $env:TEST_DATA_URL -OutFile $env:RUNNER_TEMP\MT02.zip
+          Expand-Archive $env:RUNNER_TEMP\MT02.zip -DestinationPath $env:RUNNER_TEMP\testdata
+
+      - name: Test built app
+        run: .venv\Scripts\python packaging\smoke_test.py dist\AsariDesktop\AsariDesktop.exe $env:RUNNER_TEMP\testdata\MT02Dataset
+
+      - name: Install silently, test the installed app, uninstall
+        run: |
+          $setup = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -Wait -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/CURRENTUSER","/NORESTART","/LOG=$env:RUNNER_TEMP\install.log"
+          $app = "$env:LOCALAPPDATA\Programs\Asari Desktop"
+          if (-not (Test-Path "$app\AsariDesktop.exe")) { Get-Content $env:RUNNER_TEMP\install.log; throw "not installed" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Asari Desktop.lnk")) { throw "no Start-menu shortcut" }
+
+          .venv\Scripts\python packaging\smoke_test.py "$app\AsariDesktop.exe" $env:RUNNER_TEMP\testdata\MT02Dataset --tray
+          if ($LASTEXITCODE) { throw "smoke test of installed app failed" }
+
+          Start-Process "$app\unins000.exe" -Wait -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
+          Start-Sleep 3
+          if (Test-Path "$app\AsariDesktop.exe") { throw "uninstall left the app behind" }
+          "installer: install, run, uninstall OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AsariDesktop-windows-x64
+          path: |
+            dist/*-setup.exe
+            dist/*.zip
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14      # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel   # Intel; GitHub is phasing out Intel runners
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+
+      - name: Build app and dmg
+        run: packaging/build_mac.sh
+
+      - name: Test built app
+        run: |
+          curl -sSfL "$TEST_DATA_URL" -o "$RUNNER_TEMP/MT02.zip"
+          unzip -q "$RUNNER_TEMP/MT02.zip" -x "__MACOSX/*" -d "$RUNNER_TEMP/testdata"
+          .venv/bin/python packaging/smoke_test.py "dist/Asari Desktop.app/Contents/MacOS/AsariDesktop" "$RUNNER_TEMP/testdata/MT02Dataset"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AsariDesktop-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          draft: true
