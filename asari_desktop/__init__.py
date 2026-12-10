@@ -1,8 +1,8 @@
-"""Asari Desktop: a local server + browser UI around `asari process`.
+"""Asari Desktop: a local server + browser UI for asari.
 
-Mirrors the asari.app web stack (Flask API + Celery task + Angular UI) as a
-single installable program that processes data on the user's own machine.
+A desktop counterpart of asari.app: one installable program that runs asari's
+subcommands on the user's own machine, with the web browser as its interface.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 APP_NAME = "AsariDesktop"

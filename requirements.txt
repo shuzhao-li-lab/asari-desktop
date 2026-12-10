@@ -1,4 +1,4 @@
-asari-metabolomics==2.1.18
+asari-metabolomics==2.1.19
 fastapi>=0.115
 uvicorn[standard]>=0.30
 platformdirs>=4

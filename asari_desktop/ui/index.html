@@ -24,66 +24,65 @@
     </aside>
 
     <main>
-      <!-- New run form: same parameters as asari.app -->
+      <!-- ============================================================ new run -->
       <section id="new-view" hidden>
-        <h2>New asari run</h2>
-        <p class="hint">Data are processed on this computer. Files are read in place; nothing is uploaded.</p>
-        <form id="job-form">
-          <label>Folder of mzML files (centroided)
-            <div class="row">
-              <input name="input_dir" id="input_dir" required placeholder="/path/to/mzML/folder">
-              <button type="button" data-pick="input">Browse…</button>
-            </div>
-            <small id="scan-info"></small>
-          </label>
+        <h2>New run</h2>
 
-          <label>Results folder
-            <div class="row">
-              <input name="output_dir" id="output_dir">
-              <button type="button" data-pick="output">Browse…</button>
-            </div>
-          </label>
+        <div class="step-tabs" id="sub-tabs" role="tablist"></div>
+        <p class="hint" id="sub-summary"></p>
 
-          <label>Project name
-            <input name="name" id="name" placeholder="defaults to the input folder name">
-          </label>
+        <div class="card" id="wf-card">
+          <div class="card-title">Workflow</div>
+          <div class="segmented" id="wf-tabs" role="radiogroup"></div>
+          <details class="about"><summary>About this workflow</summary><p id="wf-about"></p></details>
+        </div>
 
-          <div class="grid3">
-            <fieldset>
-              <legend>Ionization mode</legend>
-              <label class="inline"><input type="radio" name="ion_mode" value="positive" checked> Positive</label>
-              <label class="inline"><input type="radio" name="ion_mode" value="negative"> Negative</label>
-            </fieldset>
-            <fieldset>
-              <legend>Instrument</legend>
-              <label class="inline"><input type="radio" name="instrument_type" value="Orbitrap" checked> Orbitrap</label>
-              <label class="inline"><input type="radio" name="instrument_type" value="TOF"> TOF</label>
-            </fieldset>
-            <label>Mass precision (ppm)
-              <input type="number" name="ppm" value="5" min="1" max="100" step="1" required>
+        <div class="card">
+          <div class="card-title">Input</div>
+          <div id="input-area"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Output</div>
+          <div class="grid2">
+            <label>Results folder
+              <div class="row">
+                <input id="output_dir" spellcheck="false">
+                <button type="button" id="pick-output">Browse…</button>
+              </div>
+            </label>
+            <label>Run name
+              <input id="run-name" placeholder="from the input" spellcheck="false">
             </label>
           </div>
+        </div>
 
-          <details>
-            <summary>Advanced</summary>
-            <div class="grid3">
-              <label>CPU cores
-                <input type="number" name="cores" id="cores" min="1" placeholder="all">
-              </label>
-              <label class="inline check">
-                <input type="checkbox" name="diagnosis" checked> Keep RT alignment data (for the dashboard)
-              </label>
-            </div>
-          </details>
-
-          <div class="actions">
-            <button class="primary" type="submit">Start processing</button>
-            <span class="error" id="form-error"></span>
+        <div class="card">
+          <div class="params-head">
+            <div class="card-title">Parameters</div>
+            <input id="param-filter" type="search" placeholder="Filter parameters…" spellcheck="false">
+            <span class="changed-count" id="changed-count"></span>
+            <button type="button" class="ghost" id="reset-all">Reset all</button>
           </div>
-        </form>
+          <div id="param-groups"></div>
+        </div>
+
+        <div class="card">
+          <details id="cmd-box">
+            <summary>asari command <span class="hint" id="cmd-status"></span></summary>
+            <pre id="cmd-preview" class="code"></pre>
+            <pre id="yaml-preview" class="code"></pre>
+            <button type="button" id="copy-cmd">Copy command</button>
+          </details>
+        </div>
+
+        <div class="actions sticky">
+          <button class="primary" id="start-btn">Start</button>
+          <span class="error" id="form-error"></span>
+        </div>
       </section>
 
-      <!-- Job detail: status, live log, result dashboard -->
+      <!-- ============================================================ run view -->
       <section id="job-view" hidden>
         <div class="job-head">
           <div>
@@ -92,36 +91,75 @@
           </div>
           <span class="badge" id="job-status"></span>
         </div>
+        <p id="job-message" class="message"></p>
         <div class="actions">
           <button id="reveal-btn">Show results folder</button>
           <button id="cancel-btn">Cancel</button>
+          <button id="clone-btn">Run again…</button>
           <button id="delete-btn" class="danger-ghost">Delete…</button>
         </div>
-        <p id="job-message" class="hint"></p>
-
-        <div id="dashboard" hidden>
-          <h3>Result dashboard</h3>
-          <p id="dash-desc"></p>
-          <div id="plot-scatter" class="plot tall"></div>
-          <div class="plot-grid">
-            <div id="plot-area" class="plot"></div>
-            <div id="plot-snr" class="plot"></div>
-            <div id="plot-shape" class="plot"></div>
-            <div id="plot-csel" class="plot"></div>
-          </div>
-          <div id="plot-rt" class="plot tall"></div>
+        <div class="next-steps" id="next-steps" hidden>
+          <span class="label">Next:</span>
+          <span id="next-buttons"></span>
         </div>
 
-        <details id="log-box" open>
-          <summary>Processing log</summary>
+        <div class="tabs" id="job-tabs" role="tablist">
+          <button data-tab="overview">Overview</button>
+          <button data-tab="results">Result files</button>
+          <button data-tab="log">Log</button>
+          <button data-tab="params">Parameters</button>
+        </div>
+
+        <div class="tab" id="tab-overview">
+          <div id="dashboard" hidden>
+            <p id="dash-desc"></p>
+            <div id="plot-scatter" class="plot tall"></div>
+            <div class="plot-grid">
+              <div id="plot-area" class="plot"></div>
+              <div id="plot-snr" class="plot"></div>
+              <div id="plot-shape" class="plot"></div>
+              <div id="plot-csel" class="plot"></div>
+            </div>
+            <div id="plot-rt" class="plot tall"></div>
+          </div>
+          <details id="readme-box" class="readme-box" hidden>
+            <summary>About these results (README.txt)</summary>
+            <pre id="readme" class="readme"></pre>
+          </details>
+          <p class="hint" id="overview-empty"></p>
+        </div>
+
+        <div class="tab" id="tab-results" hidden>
+          <div class="files-layout">
+            <ul id="file-list" class="file-list"></ul>
+            <div id="file-view" class="file-view"><p class="hint">Select a file.</p></div>
+          </div>
+        </div>
+
+        <div class="tab" id="tab-log" hidden>
           <pre id="log"></pre>
-        </details>
+        </div>
+
+        <div class="tab" id="tab-params" hidden>
+          <h4>Command</h4>
+          <pre id="job-cmd" class="code"></pre>
+          <h4>Parameter file</h4>
+          <pre id="job-yaml" class="code"></pre>
+          <h4>Settings</h4>
+          <table class="kv" id="job-params"></table>
+        </div>
       </section>
 
       <section id="welcome">
         <h2>Welcome</h2>
-        <p>Asari processes LC-MS metabolomics data (mzML) into feature tables, on your own computer.</p>
-        <p>Start with <strong>+ New run</strong>.</p>
+        <p>Asari processes mass spectrometry metabolomics data on your own computer.</p>
+        <ol class="steps">
+          <li><strong>Process</strong> mzML files into a feature table (LC-MS, GC-MS, LC-MS/MS, MS/MS, direct infusion).</li>
+          <li><strong>Deconvolute</strong> features into empirical compounds or pseudospectra.</li>
+          <li><strong>Annotate</strong> against a compound database or spectral library.</li>
+          <li><strong>Join</strong> several runs, or combine annotations.</li>
+        </ol>
+        <p>Start with <strong>+ New run</strong>. A finished run offers the next steps.</p>
       </section>
     </main>
   </div>

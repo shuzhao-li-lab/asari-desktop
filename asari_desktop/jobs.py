@@ -1,11 +1,14 @@
 """Job store and runner.
 
-Replaces the web stack's PostgreSQL `process_request` table, Celery task and
-resource limiter with SQLite and one background thread: jobs run one at a
-time, each as a child process (see worker.py), so they can be cancelled and
-cannot take the server down.
+SQLite and one background thread: jobs run one at a time, each as a child
+process (see worker.py), so they can be cancelled and cannot take the server
+down.
+
+A job is any asari subcommand (process, deconvolute, annotate, join, peek)
+with a workflow; command.py builds its command line and parameter file.
 """
 
+import glob
 import json
 import logging
 import os
@@ -31,8 +34,25 @@ QUEUED, PROCESSING, COMPLETED, ERROR, CANCELLED = (
     "QUEUED", "PROCESSING", "COMPLETED", "ERROR", "CANCELLED")
 TERMINAL = {COMPLETED, ERROR, CANCELLED}
 
-COLUMNS = ("id", "name", "status", "message", "params", "input_dir", "output_dir",
-           "project_dir", "n_files", "created", "started", "finished")
+COLUMNS = {   # name: SQL type; new columns are added to older databases
+    "id": "TEXT PRIMARY KEY", "name": "TEXT", "status": "TEXT", "message": "TEXT",
+    "params": "TEXT", "input_dir": "TEXT", "output_dir": "TEXT", "project_dir": "TEXT",
+    "n_files": "INTEGER", "created": "TEXT", "started": "TEXT", "finished": "TEXT",
+    "subcommand": "TEXT", "workflow": "TEXT", "inputs": "TEXT", "files": "TEXT",
+    "command": "TEXT", "outputs": "TEXT", "warnings": "INTEGER",
+}
+JSON_COLUMNS = ("params", "inputs", "files", "outputs")
+
+# What a result folder contains, for chaining runs in the UI.
+OUTPUT_KINDS = {
+    "feature_table": ["Feature_table.tsv"],
+    "ms2_spectra": ["ms2_spectra.json", "ms2_spectra.msp"],
+    "khipus": ["*_list_khipus.json"],
+    "pseudospectra": ["*_denovo_pseudospectra.json"],
+    "annotation": ["Annotated_features_*.json", "Annotated_pseudospectra_*.json",
+                   "*_MS2_annotation.json"],
+    "join": ["asari_join_result.tsv", "join_rtmz_record.tsv"],
+}
 
 
 def now():
@@ -51,31 +71,17 @@ def safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_.") or "asari_project"
 
 
+def detect_outputs(folder: str | None) -> list[str]:
+    if not folder or not os.path.isdir(folder):
+        return []
+    return [kind for kind, patterns in OUTPUT_KINDS.items()
+            if any(glob.glob(os.path.join(folder, p)) for p in patterns)]
+
+
 def worker_command(args: list[str]) -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "--worker", *args]
     return [sys.executable, "-m", "asari_desktop", "--worker", *args]
-
-
-def asari_args(params: dict, input_dir: str, output_dir: str, project: str) -> list[str]:
-    """Same options as all-in-one-staging/app/tasks/asari/process_task.py."""
-    args = [
-        "process",
-        "--mode", "pos" if params["ion_mode"] == "positive" else "neg",
-        "--ppm", str(int(round(params["ppm"]))),
-        "--input", input_dir,
-        "--output", output_dir,
-        "--project", project,
-    ]
-    if params["instrument_type"] != "Orbitrap":   # TOF settings used by asari.app
-        args += ["--min_peak_height", "1000",
-                 "--cal_min_peak_height", "30000",
-                 "--min_intensity_threshold", "500"]
-    if params.get("cores"):
-        args += ["--multicores", str(int(params["cores"]))]
-    if params.get("diagnosis", True):
-        args += ["--diagnosis", "True"]          # writes cmap.pickle for the RT plot
-    return args
 
 
 class JobStore:
@@ -83,10 +89,12 @@ class JobStore:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        self._db.execute(
-            "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, name TEXT, status TEXT,"
-            " message TEXT, params TEXT, input_dir TEXT, output_dir TEXT, project_dir TEXT,"
-            " n_files INTEGER, created TEXT, started TEXT, finished TEXT)")
+        cols = ", ".join(f"{k} {t}" for k, t in COLUMNS.items())
+        self._db.execute(f"CREATE TABLE IF NOT EXISTS jobs ({cols})")
+        have = {r["name"] for r in self._db.execute("PRAGMA table_info(jobs)")}
+        for k, t in COLUMNS.items():
+            if k not in have:
+                self._db.execute(f"ALTER TABLE jobs ADD COLUMN {k} {t}")
         self._db.commit()
 
     @staticmethod
@@ -94,18 +102,37 @@ class JobStore:
         if r is None:
             return None
         d = dict(r)
-        d["params"] = json.loads(d["params"] or "{}")
+        for c in JSON_COLUMNS:
+            d[c] = json.loads(d[c]) if d.get(c) else None
+        if not d.get("subcommand"):        # runs from app version 0.1
+            d["subcommand"], d["workflow"] = "process", "LC"
+            d["inputs"] = [d["input_dir"]]
+            old = d["params"] or {}
+            d["params"] = {"mode": "pos" if old.get("ion_mode") == "positive" else "neg",
+                           "mz_tolerance_ppm": int(old.get("ppm", 5)),
+                           "diagnosis": bool(old.get("diagnosis", True))}
+            if old.get("instrument_type") == "TOF":
+                d["params"].update(min_peak_height=1000, cal_min_peak_height=30000,
+                                   min_intensity_threshold=500)
+            if old.get("cores"):
+                d["params"]["multicores"] = old["cores"]
+            if d["project_dir"]:
+                d["outputs"] = detect_outputs(d["project_dir"])
         return d
 
     def insert(self, job: dict):
-        job = {**job, "params": json.dumps(job["params"])}
+        job = {k: (json.dumps(v) if k in JSON_COLUMNS and v is not None else v)
+               for k, v in job.items()}
+        keys = [k for k in COLUMNS if k in job]
         with self._lock:
             self._db.execute(
-                f"INSERT INTO jobs ({','.join(COLUMNS)}) VALUES ({','.join('?' * len(COLUMNS))})",
-                [job.get(c) for c in COLUMNS])
+                f"INSERT INTO jobs ({','.join(keys)}) VALUES ({','.join('?' * len(keys))})",
+                [job[k] for k in keys])
             self._db.commit()
 
     def update(self, job_id: str, **fields):
+        fields = {k: (json.dumps(v) if k in JSON_COLUMNS and v is not None else v)
+                  for k, v in fields.items()}
         sets = ", ".join(f"{k} = ?" for k in fields)
         with self._lock:
             self._db.execute(f"UPDATE jobs SET {sets} WHERE id = ?", [*fields.values(), job_id])
@@ -146,6 +173,9 @@ class JobManager:
         threading.Thread(target=self._loop, name="job-runner", daemon=True).start()
 
     # ---- paths
+    def job_dir(self, job_id: str) -> Path:
+        return self.data_dir / "jobs" / job_id
+
     def log_path(self, job_id: str) -> Path:
         return self.data_dir / "logs" / f"{job_id}.log"
 
@@ -153,20 +183,32 @@ class JobManager:
         return self.data_dir / "previews" / f"{job_id}.json"
 
     # ---- API
-    def submit(self, params: dict, input_dir: str, output_dir: str, name: str) -> dict:
-        files = list_mzml(input_dir)
-        if not files:
-            raise ValueError(f"No .mzML files found in {input_dir}")
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
+    def plan(self, req: dict, job_id: str = "preview") -> dict:
+        """Build (and validate) the asari command for a request, without queueing it."""
+        from asari_desktop.command import build
+        req = {**req, "name": safe_name(req.get("name") or "asari_project")}
+        return build(self.job_dir(job_id), req)
+
+    def submit(self, req: dict) -> dict:
+        job_id = secrets.token_hex(8)
+        name = safe_name(req.get("name") or "asari_project")
+        try:
+            plan = self.plan({**req, "name": name}, job_id)
+        except Exception:
+            shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+            raise
+        Path(req["output_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
         job = {
-            "id": secrets.token_hex(8), "name": safe_name(name), "status": QUEUED,
-            "message": "Waiting to start", "params": params,
-            "input_dir": input_dir, "output_dir": output_dir, "project_dir": None,
-            "n_files": len(files), "created": now(),
+            "id": job_id, "name": name, "status": QUEUED, "message": "Waiting to start",
+            "subcommand": req["subcommand"], "workflow": plan["workflow"],
+            "params": plan["values"], "inputs": req["inputs"], "files": req.get("files"),
+            "input_dir": req["inputs"][0], "output_dir": str(Path(req["output_dir"]).expanduser()),
+            "project_dir": None, "n_files": plan["n_inputs"], "created": now(),
+            "command": json.dumps(plan["args"]),
         }
         self.store.insert(job)
-        self._queue.put(job["id"])
-        return self.store.get(job["id"])
+        self._queue.put(job_id)
+        return self.store.get(job_id)
 
     def cancel(self, job_id: str):
         job = self.store.get(job_id)
@@ -193,6 +235,7 @@ class JobManager:
                 p.unlink(missing_ok=True)
             except OSError:                       # Windows: still open elsewhere
                 log.warning("could not delete %s", p)
+        shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
         if delete_results and job["project_dir"] and Path(job["project_dir"]).is_dir():
             shutil.rmtree(job["project_dir"], ignore_errors=True)
         self.store.delete(job_id)
@@ -220,11 +263,12 @@ class JobManager:
 
     def _run(self, job: dict):
         job_id, out_dir = job["id"], job["output_dir"]
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
         before = set(os.listdir(out_dir))
-        args = asari_args(job["params"], job["input_dir"], out_dir, job["name"])
-        cmd = worker_command(args)
+        args = json.loads(job["command"])
+        noun = "files" if job["subcommand"] == "process" else "inputs"
         self.store.update(job_id, status=PROCESSING, started=now(),
-                          message=f"Processing {job['n_files']} files")
+                          message=f"Running {job['subcommand']} on {job['n_files']} {noun}")
 
         kwargs = {}
         if sys.platform == "win32":
@@ -243,7 +287,8 @@ class JobManager:
             logf.write("$ asari " + " ".join(args) + "\n\n")
             logf.flush()
             self._proc = subprocess.Popen(
-                cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=out_dir, env=env, **kwargs)
+                worker_command(args), stdout=logf, stderr=subprocess.STDOUT, cwd=out_dir,
+                env=env, **kwargs)
             rc = self._proc.wait()
 
         # The folder asari created, even if partial, so Delete can remove it.
@@ -255,24 +300,39 @@ class JobManager:
         if job_id in self._cancelled:
             self.store.update(job_id, status=CANCELLED, message="Cancelled", finished=now())
             return
+
+        log_text = self.log_path(job_id).read_text(encoding="utf-8", errors="replace")
         if rc != 0:
+            last = [l for l in log_text.strip().splitlines() if l.strip()][-1:] or [""]
             self.store.update(job_id, status=ERROR, finished=now(),
-                              message=f"asari exited with code {rc}; see the log")
+                              message=f"asari exited with code {rc}: {last[0][:300]}")
             return
 
-        if not project or not (project / "Feature_table.tsv").exists():
-            self.store.update(job_id, status=ERROR, finished=now(),
-                              message="asari finished but no Feature_table.tsv was found")
-            return
-        project_dir = str(project)
-
-        try:
-            preview = write_preview(project_dir, self.preview_path(job_id))
-            msg = f"{preview['n_features']:,} features"
-        except Exception as e:
-            log.exception("preview failed")
-            msg = f"Completed; preview unavailable ({e})"
-        self.store.update(job_id, status=COMPLETED, message=msg, finished=now())
+        # asari skips unreadable files and carries on: surface it.
+        dropped = len(re.findall(r"^Failed to extract", log_text, re.M))
+        outputs = detect_outputs(str(project) if project else None)
+        msg = "Completed"
+        has_table = "feature_table" in outputs or (
+            "join" in outputs and os.path.exists(os.path.join(str(project), "asari_join_result.tsv")))
+        if has_table and job["subcommand"] in ("process", "join"):
+            try:
+                preview = write_preview(str(project), self.preview_path(job_id))
+                msg = f"{preview['n_features']:,} features, {len(preview['samples'])} samples"
+            except Exception as e:
+                log.exception("preview failed")
+                msg = f"Completed; preview unavailable ({e})"
+        elif job["subcommand"] == "peek":
+            msg = "Completed; see the log for statistics"
+        elif not outputs:
+            # asari sometimes stops early with a note but exit code 0: show that note.
+            lines = [l.strip() for l in log_text.splitlines() if l.strip()]
+            last = lines[-1] if lines else ""
+            msg = f"Completed without result files: {last[:300]}"
+        if dropped:
+            msg += f" — {dropped} file(s) could not be read and were left out (see log)"
+        warnings = dropped or (0 if outputs or job["subcommand"] == "peek" else 1)
+        self.store.update(job_id, status=COMPLETED, message=msg, finished=now(),
+                          outputs=outputs, warnings=warnings)
 
 
 def _kill_tree(proc: subprocess.Popen):

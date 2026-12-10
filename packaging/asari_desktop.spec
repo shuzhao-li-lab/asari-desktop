@@ -11,6 +11,9 @@ sys.path.insert(0, str(ROOT))
 from asari_desktop import __version__  # noqa: E402
 
 datas = [(str(ROOT / "asari_desktop" / "ui"), "asari_desktop/ui")]
+# Source of asari's defaults: its comments are the help text of parameters without a CLI flag.
+import asari.default_parameters as _adp
+datas.append((_adp.__file__, "asari"))
 for pkg in ("asari", "pymzml", "mass2chem", "khipu"):
     datas += collect_data_files(pkg)
 
@@ -35,6 +38,15 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# License of this app and of everything bundled (list built from what PyInstaller collected).
+sys.path.insert(0, str(ROOT / "packaging"))
+import third_party_licenses  # noqa: E402
+_modules = {name.split(".")[0] for name, *_ in a.pure}
+_modules |= {Path(dest).parts[0] for dest, *_ in list(a.binaries) + list(a.datas)}
+NOTICES = third_party_licenses.write(Path(workpath) / "THIRD_PARTY_LICENSES.txt", _modules)
+a.datas += [("LICENSE", str(ROOT / "LICENSE"), "DATA"),
+            ("THIRD_PARTY_LICENSES.txt", str(NOTICES), "DATA")]
+
 ICONS = ROOT / "build" / "icons"        # from packaging/make_icons.py
 icon = ICONS / ("icon.ico" if sys.platform == "win32" else "icon.icns")
 
@@ -48,6 +60,12 @@ exe = EXE(
 )
 
 coll = COLLECT(exe, a.binaries, a.datas, name="AsariDesktop")
+
+if sys.platform == "win32":
+    # Also next to AsariDesktop.exe, where the installer and the zip put them in plain view.
+    import shutil
+    for f in (ROOT / "LICENSE", NOTICES):
+        shutil.copy2(f, Path(DISTPATH) / "AsariDesktop" / f.name)
 
 if sys.platform == "darwin":
     app = BUNDLE(

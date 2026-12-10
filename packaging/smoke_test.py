@@ -98,23 +98,35 @@ def main():
             fail("security/UI checks")
         print("  info:", c.json("/api/info"))
 
+        schema = c.json("/api/schema")
+        print(f"  schema: asari {schema['asari_version']}, {len(schema['params'])} parameters, "
+              f"subcommands {', '.join(schema['subcommands'])}")
         out = data_dir / "results"
-        job = c.json("/api/jobs", method="POST", body={
-            "input_dir": str(data), "output_dir": str(out), "name": "smoke",
-            "ion_mode": "positive", "ppm": 5, "instrument_type": "Orbitrap", "diagnosis": True})
-        print(f"job {job['id']}: {n_files} files")
-        t1 = time.time()
-        while job["status"] not in ("COMPLETED", "ERROR", "CANCELLED"):
-            if time.time() - t1 > TIMEOUT_JOB:
-                fail("job timed out")
-            time.sleep(2)
-            job = c.json(f"/api/jobs/{job['id']}")
-        log = c.req(f"/api/jobs/{job['id']}/log")[1].decode(errors="replace")
-        print(f"job {job['status']} in {time.time() - t1:.0f} s: {job['message']}")
-        if job["status"] != "COMPLETED":
-            print(log[-3000:])
-            fail("job did not complete")
 
+        def run(body, label):
+            job = c.json("/api/jobs", method="POST", body={"output_dir": str(out), **body})
+            t1 = time.time()
+            while job["status"] not in ("COMPLETED", "ERROR", "CANCELLED"):
+                if time.time() - t1 > TIMEOUT_JOB:
+                    fail(f"{label} timed out")
+                time.sleep(2)
+                job = c.json(f"/api/jobs/{job['id']}")
+            log = c.req(f"/api/jobs/{job['id']}/log")[1].decode(errors="replace")
+            print(f"{label}: {job['status']} in {time.time() - t1:.0f} s: {job['message']} outputs={job['outputs']}")
+            if job["status"] != "COMPLETED" or job.get("warnings"):
+                print(log[-3000:])
+                fail(f"{label} did not complete cleanly")
+            return job, log
+
+        job, log = run({"subcommand": "process", "workflow": "LC", "inputs": [str(data)], "name": "smoke",
+                        "values": {"mode": "pos", "mz_tolerance_ppm": 4.5, "diagnosis": True}},
+                       f"process ({n_files} files)")
+        # --ppm works from asari 2.1.19 (it was ignored before): check asari used it.
+        used = json.loads((Path(job["project_dir"]) / "project.json").read_text())
+        used = used.get("parameters", used).get("mz_tolerance_ppm")
+        print(f"command: {' '.join(json.loads(job['command']))[:200]}")
+        if used != 4.5:
+            fail(f"mz_tolerance_ppm in project.json is {used}, expected 4.5")
         preview = c.json(f"/api/jobs/{job['id']}/preview")
         dropped = [l for l in log.splitlines() if "Failed to extract" in l]
         print(f"preview: {preview['n_features']} features, {len(preview['samples'])} samples")
@@ -123,6 +135,19 @@ def main():
             fail(f"{n_files - len(preview['samples'])} of {n_files} files were dropped")
         if not preview["rt_align"]:
             fail("no RT alignment data in the preview")
+
+        # Downstream subcommands; annotate uses the database bundled with asari.
+        deconv, _ = run({"subcommand": "deconvolute", "workflow": "LC", "inputs": [job["project_dir"]],
+                         "name": "smoke-khipu", "values": {"mode": "pos"}}, "deconvolute")
+        if "khipus" not in deconv["outputs"]:
+            fail("deconvolute wrote no khipus")
+        anno, _ = run({"subcommand": "annotate", "workflow": "LC", "inputs": [job["project_dir"]],
+                       "name": "smoke-anno", "values": {"mode": "pos", "search_algorithm": "mz",
+                                                        "preannotation": deconv["project_dir"]}}, "annotate")
+        if "annotation" not in anno["outputs"]:
+            fail("annotate wrote no annotation")
+        for j in (anno, deconv):
+            c.json(f"/api/jobs/{j['id']}?delete_results=true", method="DELETE")
 
         c.json(f"/api/jobs/{job['id']}?delete_results=true", method="DELETE")
     finally:

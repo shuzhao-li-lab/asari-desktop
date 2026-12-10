@@ -1,25 +1,27 @@
 """Local HTTP API and static UI.
 
-Endpoint map from the asari.app web API (all-in-one-staging, /asari/process_api):
-
-    POST /req                      ->  POST /api/jobs          (params + local folder)
-    POST /req/<token>/input_file   ->  (none: files are read in place, no upload)
-    GET  /req/<token>/start        ->  (jobs start when submitted, one at a time)
-    GET  /req/<token>              ->  GET  /api/jobs/{id}
-    GET  /result/<token>           ->  GET  /api/jobs/{id}/events  (live log, SSE)
-    GET  /result/<token>/preview   ->  GET  /api/jobs/{id}/preview
-    GET  /result/<token>/download  ->  POST /api/jobs/{id}/reveal  (open the folder)
-    DELETE /req/<token>            ->  DELETE /api/jobs/{id}
+    GET  /api/schema               subcommands, workflows, parameters (from installed asari)
+    POST /api/plan                 validate a run request; returns the asari command and YAML
+    POST /api/jobs                 queue a run (any subcommand)
+    GET  /api/jobs[/{id}]          runs
+    GET  /api/jobs/{id}/events     live log and status (server-sent events)
+    GET  /api/jobs/{id}/preview    dashboard data for a feature table
+    GET  /api/jobs/{id}/files      files in the result folder
+    GET  /api/jobs/{id}/file       preview of one result file (table or text)
+    POST /api/jobs/{id}/cancel | reveal ;  DELETE /api/jobs/{id}
+    GET  /api/scan                 mzML files in a folder
+    POST /api/pick                 native file / folder dialog
 """
 
 import asyncio
+import csv
 import json
 import os
 import secrets
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
@@ -33,17 +35,23 @@ from asari_desktop.jobs import TERMINAL, JobManager, list_mzml
 
 COOKIE = "asari_desktop_session"
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+TEXT_TYPES = {".txt", ".json", ".msp", ".mgf", ".log", ".yaml", ".yml", ".md", ".csv", ".tsv"}
 
 
-class JobIn(BaseModel):
-    input_dir: str
+class RunIn(BaseModel):
+    subcommand: Literal["process", "deconvolute", "annotate", "join", "peek"]
+    workflow: str | None = None
+    inputs: list[str] = Field(min_length=1)
+    files: list[str] | None = None            # process: subset of the folder's mzML files
     output_dir: str | None = None
     name: str | None = None
-    ion_mode: Literal["positive", "negative"]
-    ppm: float = Field(5, ge=1, le=100)
-    instrument_type: Literal["Orbitrap", "TOF"] = "Orbitrap"
-    cores: int | None = Field(None, ge=1)
-    diagnosis: bool = True
+    values: dict[str, Any] = {}
+
+
+class PickIn(BaseModel):
+    kind: Literal["dir", "file", "files"] = "dir"
+    prompt: str = "Select"
+    types: list[str] = []
 
 
 def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
@@ -98,6 +106,11 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
             "platform": sys.platform,
         }
 
+    @app.get("/api/schema")
+    def schema():
+        from asari_desktop.schema import get_schema
+        return get_schema()
+
     @app.get("/api/ping")
     def ping():
         return {"ok": True}
@@ -107,7 +120,7 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
         on_quit()
         return {"ok": True}
 
-    # ---------------------------------------------------------------- folders
+    # ---------------------------------------------------------------- files on disk
     @app.get("/api/scan")
     def scan(path: str):
         p = Path(path).expanduser()
@@ -116,40 +129,57 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
         files = list_mzml(str(p))
         size = sum((p / f).stat().st_size for f in files)
         return {"path": str(p), "exists": True, "n_mzml": len(files),
-                "files": files[:200], "size_mb": round(size / 2**20, 1)}
+                "files": files[:5000], "size_mb": round(size / 2**20, 1)}
 
-    @app.post("/api/pick-folder")
-    async def pick_folder(purpose: Literal["input", "output"] = "input"):
-        prompt = ("Select the folder of .mzML files" if purpose == "input"
-                  else "Select where to save results")
-        path = await asyncio.to_thread(native_folder_dialog, prompt)
-        return {"path": path}
+    @app.post("/api/pick")
+    async def pick(body: PickIn):
+        result = await asyncio.to_thread(native_dialog, body.kind, body.prompt, body.types)
+        return {"paths": result}
 
-    # ---------------------------------------------------------------- jobs
+    # ---------------------------------------------------------------- runs
     def get_job(job_id: str) -> dict:
         job = manager.store.get(job_id)
         if not job:
-            raise HTTPException(404, "Job not found")
+            raise HTTPException(404, "Run not found")
         return job
+
+    def request_dict(body: RunIn) -> dict:
+        d = body.model_dump()
+        d["output_dir"] = str(Path(body.output_dir or paths.default_results_dir()).expanduser())
+        d["name"] = body.name or Path(body.inputs[0].rstrip("/\\")).stem or "asari_project"
+        return d
+
+    @app.post("/api/plan")
+    def plan(body: RunIn):
+        from asari_desktop.command import RequestError
+        try:
+            p = manager.plan(request_dict(body))
+            return {"ok": True, "command": p["command"], "yaml": p["yaml"],
+                    "n_inputs": p["n_inputs"]}
+        except RequestError as e:
+            return {"ok": False, "error": str(e)}
 
     @app.get("/api/jobs")
     def list_jobs():
         return manager.store.all()
 
     @app.post("/api/jobs", status_code=201)
-    def create_job(body: JobIn):
-        input_dir = str(Path(body.input_dir).expanduser())
-        output_dir = str(Path(body.output_dir or paths.default_results_dir()).expanduser())
-        params = body.model_dump(exclude={"input_dir", "output_dir", "name"})
+    def create_job(body: RunIn):
+        from asari_desktop.command import RequestError
         try:
-            return manager.submit(params, input_dir, output_dir,
-                                  body.name or Path(input_dir).name)
-        except ValueError as e:
+            return manager.submit(request_dict(body))
+        except RequestError as e:
             raise HTTPException(400, str(e))
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str):
         return get_job(job_id)
+
+    @app.get("/api/jobs/{job_id}/parameters", response_class=PlainTextResponse)
+    def job_parameters(job_id: str):
+        get_job(job_id)
+        p = manager.job_dir(job_id) / "parameters.yaml"
+        return p.read_text() if p.exists() else ""
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
@@ -203,16 +233,72 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
         get_job(job_id)
         p = manager.preview_path(job_id)
         if not p.exists():
-            raise HTTPException(409, "No preview for this job")
+            raise HTTPException(409, "No preview for this run")
         return FileResponse(p, media_type="application/json")
 
+    def result_path(job: dict, rel: str = "") -> Path:
+        if not job.get("project_dir"):
+            raise HTTPException(404, "This run has no result folder")
+        root = Path(job["project_dir"]).resolve()
+        p = (root / rel).resolve()
+        if p != root and root not in p.parents:          # stay inside the result folder
+            raise HTTPException(403, "Outside the result folder")
+        if not p.exists():
+            raise HTTPException(404, "Not found")
+        return p
+
+    @app.get("/api/jobs/{job_id}/files")
+    def job_files(job_id: str):
+        root = result_path(get_job(job_id))
+        out = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            depth = Path(dirpath).relative_to(root).parts
+            if len(depth) >= 3:
+                dirnames[:] = []
+            for f in sorted(filenames):
+                if f.startswith("."):
+                    continue
+                full = Path(dirpath) / f
+                out.append({"path": str(full.relative_to(root)), "size": full.stat().st_size})
+                if len(out) >= 500:
+                    return {"root": str(root), "files": out, "truncated": True}
+        return {"root": str(root), "files": out, "truncated": False}
+
+    @app.get("/api/jobs/{job_id}/file")
+    def job_file(job_id: str, path: str, rows: int = 200):
+        p = result_path(get_job(job_id), path)
+        if p.is_dir():
+            raise HTTPException(400, "A folder")
+        ext = p.suffix.lower()
+        if ext in (".tsv", ".csv"):
+            delim = "\t" if ext == ".tsv" else ","
+            with open(p, newline="", encoding="utf-8", errors="replace") as f:
+                reader = csv.reader(f, delimiter=delim)
+                header = next(reader, [])
+                body = []
+                total = 0
+                for row in reader:
+                    total += 1
+                    if len(body) < rows:
+                        body.append(row)
+            return {"type": "table", "columns": header, "rows": body, "total_rows": total}
+        if ext in TEXT_TYPES or p.name == "README.txt":
+            limit = 200_000
+            with open(p, encoding="utf-8", errors="replace") as f:
+                text = f.read(limit + 1)
+            return {"type": "text", "text": text[:limit], "truncated": len(text) > limit}
+        return {"type": "binary", "size": p.stat().st_size}
+
     @app.post("/api/jobs/{job_id}/reveal")
-    def reveal_job(job_id: str):
+    def reveal_job(job_id: str, path: str = ""):
         job = get_job(job_id)
-        target = job["project_dir"] or job["output_dir"]
-        if not Path(target).exists():
-            raise HTTPException(404, f"Folder not found: {target}")
-        paths.reveal(target)
+        if path:
+            target = result_path(job, path)
+        else:
+            target = Path(job["project_dir"] or job["output_dir"])
+        if not target.exists():
+            raise HTTPException(404, f"Not found: {target}")
+        paths.reveal(str(target if target.is_dir() else target.parent))
         return {"ok": True}
 
     # ---------------------------------------------------------------- UI
@@ -220,27 +306,59 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
     return app
 
 
-def native_folder_dialog(prompt: str) -> str | None:
-    """Show the OS folder picker from the server process (browsers cannot give real paths)."""
+def _osa(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def native_dialog(kind: str, prompt: str, types: list[str]) -> list[str]:
+    """OS file/folder picker, run by the server (browsers cannot give real paths)."""
+    prompt = prompt[:120]
+    types = [t.strip(".").lower() for t in types if t.strip(".").isalnum()][:10]
     try:
         if sys.platform == "darwin":
-            script = f'POSIX path of (choose folder with prompt "{prompt}")'
+            if kind == "dir":
+                script = f'POSIX path of (choose folder with prompt "{_osa(prompt)}")'
+            else:
+                of_type = (" of type {" + ", ".join(f'"{t}"' for t in types) + "}") if types else ""
+                multi = " with multiple selections allowed" if kind == "files" else ""
+                script = (f'set picked to (choose file with prompt "{_osa(prompt)}"{of_type}{multi})\n'
+                          'if class of picked is list then\n'
+                          '  set out to ""\n'
+                          '  repeat with f in picked\n'
+                          '    set out to out & POSIX path of f & linefeed\n'
+                          '  end repeat\n'
+                          '  return out\n'
+                          'end if\n'
+                          'return POSIX path of picked')
             r = subprocess.run(["osascript", "-e", "activate", "-e", script],
                                capture_output=True, text=True)
         elif sys.platform == "win32":
+            if kind == "dir":
+                ps = ("$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+                      f"$d.Description='{prompt.replace(chr(39), '')}';"
+                      "if($d.ShowDialog($f) -eq 'OK'){$d.SelectedPath}")
+            else:
+                filt = ";".join(f"*.{t}" for t in types) or "*.*"
+                ps = ("$d=New-Object System.Windows.Forms.OpenFileDialog;"
+                      f"$d.Title='{prompt.replace(chr(39), '')}';"
+                      f"$d.Filter='Files ({filt})|{filt}|All files (*.*)|*.*';"
+                      f"$d.Multiselect=${'true' if kind == 'files' else 'false'};"
+                      "if($d.ShowDialog($f) -eq 'OK'){$d.FileNames -join \"`n\"}")
             ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
                   "Add-Type -AssemblyName System.Windows.Forms;"
-                  "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
-                  f"$d.Description='{prompt}';"
-                  "$f=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
-                  "if($d.ShowDialog($f) -eq 'OK'){$d.SelectedPath}")
+                  "$f=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};" + ps)
             r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
                                capture_output=True, text=True, encoding="utf-8",
                                creationflags=subprocess.CREATE_NO_WINDOW)
         else:
-            r = subprocess.run(["zenity", "--file-selection", "--directory", f"--title={prompt}"],
-                               capture_output=True, text=True)
+            cmd = ["zenity", "--file-selection", f"--title={prompt}", "--separator=\n"]
+            if kind == "dir":
+                cmd.append("--directory")
+            if kind == "files":
+                cmd.append("--multiple")
+            r = subprocess.run(cmd, capture_output=True, text=True)
     except FileNotFoundError:
-        return None
-    path = r.stdout.strip()
-    return (path.rstrip("/\\") or None) if r.returncode == 0 else None
+        return []
+    if r.returncode != 0:
+        return []
+    return [line.rstrip("/\\") or line for line in r.stdout.splitlines() if line.strip()]
