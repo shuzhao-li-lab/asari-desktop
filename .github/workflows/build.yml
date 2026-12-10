@@ -83,7 +83,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14      # Apple Silicon
+          - runner: macos-latest   # Apple Silicon (macos-14 was retired)
             arch: arm64
           - runner: macos-15-intel   # Intel; GitHub is phasing out Intel runners
             arch: x86_64
