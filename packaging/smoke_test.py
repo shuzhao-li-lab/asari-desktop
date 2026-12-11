@@ -141,6 +141,20 @@ def main():
                          "name": "smoke-khipu", "values": {"mode": "pos"}}, "deconvolute")
         if "khipus" not in deconv["outputs"]:
             fail("deconvolute wrote no khipus")
+        # User adduct table: the worker must replace asari's positive-mode adducts with it.
+        status, default_tsv = c.req("/api/adducts/default.tsv")
+        if status != 200 or not default_tsv.startswith(b"mz_diff\tname\ttype\tmode"):
+            fail("default adduct table not served")
+        table = data_dir / "my_adducts.tsv"
+        table.write_text("mz_diff\tname\ttype\tmode\n21.98194\tNa_custom\tprimary\tpos\n")
+        custom, clog = run({"subcommand": "deconvolute", "workflow": "LC", "inputs": [job["project_dir"]],
+                            "name": "smoke-adducts", "values": {"mode": "pos", "adduct_table": str(table)}},
+                           "deconvolute with adduct table")
+        if "adduct_search_patterns_pos: 1 (Na_custom)" not in clog:
+            fail("adduct table not applied")
+        if "Na_custom" not in "".join(p.read_text() for p in Path(custom["project_dir"]).glob("*_list_khipus.tsv")):
+            fail("custom adduct name not in the khipu table")
+        c.json(f"/api/jobs/{custom['id']}?delete_results=true", method="DELETE")
         anno, _ = run({"subcommand": "annotate", "workflow": "LC", "inputs": [job["project_dir"]],
                        "name": "smoke-anno", "values": {"mode": "pos", "search_algorithm": "mz",
                                                         "preannotation": deconv["project_dir"]}}, "annotate")

@@ -35,28 +35,30 @@ SUBCOMMANDS = {
                    "or pseudospectra (GC).",
         "workflows": ["LC", "LCMSMS", "GC"],
         "input": "result",
-        "input_hint": "a Process result (folder or Feature_table.tsv)",
+        "input_hint": "a feature table (Feature_table.tsv, or a folder with one)",
     },
     "annotate": {
         "label": "Annotate",
         "summary": "Match features or spectra to a compound database or spectral library.",
         "workflows": ["LC", "LCMSMS", "MSMS", "GC"],
         "input": "result",
-        "input_hint": "a Process result (feature table or MS/MS spectra), "
-                      "or GC pseudospectra from Deconvolute",
+        "input_hint": "a feature table, MS/MS spectra or GC pseudospectra "
+                      "(the file, or a folder with one)",
     },
     "join": {
         "label": "Join",
         "summary": "Merge feature tables of several runs, or combine annotation results.",
         "workflows": ["LC", "GC", "LCMSMS"],
         "input": "result_list",
-        "input_hint": "two or more result folders",
+        "input_hint": "two or more feature tables or annotation results (files or folders)",
     },
     "peek": {
         "label": "Peek",
-        "summary": "Statistics of a single mzML file: scans, mass accuracy, suggested peak height.",
+        "summary": "Statistics of a single mzML file: scans, mass accuracy, suggested peak height. "
+                   "Standalone: independent of the other subcommands.",
         "workflows": [],
         "input": "mzml_file",
+        "standalone": True,
     },
 }
 
@@ -69,6 +71,7 @@ GROUPS = [
     ("ms2", "MS/MS spectra"),
     ("gc", "GC-MS and retention index"),
     ("deconv", "Deconvolution"),
+    ("adducts", "Adducts"),
     ("anno", "Annotation and database"),
     ("join", "Join"),
     ("output", "Output and performance"),
@@ -195,6 +198,16 @@ CATALOG = [
     _p("corr_cutoff", "deconv", "float", "Min intensity correlation to base peak",
        {"deconvolute": "GC", "annotate": "GC"}, min=0, max=1),
 
+    # adducts (not an asari option; applied by the app's worker, see adducts.py)
+    _p("adduct_table", "adducts", "file", "Adduct table",
+       {"deconvolute": "LC LCMSMS", "annotate": "LC LCMSMS"}, app_option=True,
+       file_types=["tsv", "csv", "txt"], default_note="asari's adducts",
+       show_if={"search_algorithm": ["mz", "rtmz"]}, show_if_sub={"deconvolute": {}},
+       help="Your own adducts instead of asari's. Columns: mz_diff, name, type (primary: "
+            "relative to M+H+ / M-H-, used by khipu and MS1 annotation; extended: between any "
+            "two ions, khipu only), mode (pos, neg or both). Each list the table has rows for "
+            "replaces asari's; start from the default table."),
+
     # annotation
     _p("search_algorithm", "anno", "choice", "Search", {"annotate": "LC LCMSMS GC"},
        choices_by_workflow={"LC": ["mz", "rtmz"], "LCMSMS": ["reverse", "mz", "rtmz"],
@@ -212,7 +225,7 @@ CATALOG = [
                                  "GC": "bundled: GC-MS core library",
                                  "LCMSMS": "required for MS/MS search",
                                  "MSMS": "required"}),
-    _p("preannotation", "anno", "dir", "Pre-annotation (Deconvolute result)",
+    _p("preannotation", "anno", "dir", "Pre-annotation (khipu empCpds folder)",
        {"annotate": "LC LCMSMS"}, show_if={"search_algorithm": ["mz", "rtmz"]},
        from_runs={"subcommand": "deconvolute"}),
     _p("lc_rt_tolerance", "anno", "float", "RT tolerance for rtmz (s)",
@@ -261,7 +274,8 @@ CATALOG = [
 HIDDEN = {"project_name", "workflow", "outdir", "input", "files", "run", "asari_version",
           "timestamp", "ppm", "debug_rtime_align", "do_mirror_plot", "vizualization_max_samples",
           "compress", "sample_metadata", "output_feature_table", "mass_grid_mapping",
-          "annotation_filename", "json_empricalCompounds", "multicores"}
+          "annotation_filename", "json_empricalCompounds", "multicores",
+          "reuse_intermediates"}   # dead code in asari 2: process.py only asserts it is None
 
 # CLI dest names that differ from parameter keys
 CLI_ALIASES = {"max_core_features": "denovo_limit", "do_mirror_plot": "mirror_plot",

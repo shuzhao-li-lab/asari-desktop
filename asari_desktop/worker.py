@@ -10,6 +10,9 @@ def run(args):
             stream.reconfigure(line_buffering=True)
 
     from asari.main import main as asari_main
+    from asari_desktop.adducts import apply_from_env
+
+    apply_from_env()          # the job's adduct table, if any (see adducts.py)
 
     sys.argv = ["asari", *args]
     try:

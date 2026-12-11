@@ -12,13 +12,14 @@ Browser tab  ⇄  http://127.0.0.1:8765  ⇄  local server (FastAPI)  →  asari
 
 ## What it does
 
-All of asari 2.1.19's processing subcommands and workflows, with their parameters:
+All of asari 2.1.19's processing subcommands and workflows, with their parameters. The
+subcommands are modular: each runs on its own inputs, in any order, and Peek is standalone.
 
 | Subcommand | Workflows | Input |
 |---|---|---|
 | Process | LC-MS, GC-MS, LC-MS/MS (DDA), MS/MS only, direct infusion | folder of mzML files (optionally a subset) |
-| Deconvolute | LC-MS, LC-MS/MS, GC-MS | a Process result |
-| Annotate | LC-MS (m/z or m/z + RT, optional pre-annotation), LC-MS/MS, MS/MS, GC-MS | a Process or Deconvolute result |
+| Deconvolute | LC-MS, LC-MS/MS, GC-MS | a feature table (file or folder) |
+| Annotate | LC-MS (m/z or m/z + RT, optional pre-annotation), LC-MS/MS, MS/MS, GC-MS | a feature table, MS/MS spectra or GC pseudospectra |
 | Join | LC-MS, GC-MS, LC-MS/MS | two or more results (feature tables, or annotations to combine) |
 | Peek | – | one mzML file |
 
@@ -29,9 +30,15 @@ example the RT tolerance shows only for the `rtmz` search). Parameters asari has
 catalog does not list are still shown, under "Other parameters". Each run shows the exact
 `asari` command and parameter file, so a run can be repeated on the command line.
 
-A finished run offers next steps (Process → Deconvolute / Annotate / Join, Deconvolute →
-Annotate with pre-annotation, Annotate → combine annotations), result files with a table/text
-viewer, the README asari writes, and for feature tables (Process and Join) the dashboard.
+Inputs can be chosen as files or folders, or picked from earlier runs whose results fit.
+A finished run shows result files with a table/text viewer, the README asari writes, and for
+feature tables (Process and Join) the dashboard.
+
+Adduct table: for khipu deconvolution and MS1 annotation (LC-MS, LC-MS/MS) users can give
+their own adducts as a TSV/CSV (`mz_diff`, `name`, `type` primary/extended, `mode`
+pos/neg/both); the form links asari's own table as a starting point. asari has no option
+for this, so the app copies the table into the job folder and the worker replaces asari's
+adduct lists before asari runs (`adducts.py`); the run log lists what was applied.
 
 How parameters are passed (`command.py`): CPU cores go to `-c`; mass tolerance to `--ppm`
 and `max_retention_shift` to `--max_retention_shift`; `min_prominence_threshold` and

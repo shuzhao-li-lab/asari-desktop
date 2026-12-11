@@ -54,6 +54,8 @@ code, .code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
   border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0;
   padding: 8px 14px; font-weight: 500; color: var(--muted);
 }
+.step-tabs button.standalone { margin-left: auto; }
+.small-link { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--accent); }
 .step-tabs button[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin: 12px 0; }
 .card-title { font-weight: 600; margin-bottom: 8px; }
@@ -127,9 +129,6 @@ pre.code:empty { display: none; }
 .job-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
 .message { margin: 6px 0; }
 .message.warn { color: var(--warn); }
-.next-steps { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: var(--accent-soft); padding: 8px 12px; border-radius: 8px; }
-.next-steps .label { font-weight: 600; color: var(--accent); }
-.next-steps button { margin-right: 6px; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-top: 16px; }
 .tabs button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; color: var(--muted); }
 .tabs button[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 500; }

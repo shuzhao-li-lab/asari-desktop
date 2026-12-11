@@ -1,5 +1,6 @@
 """Local HTTP API and static UI.
 
+    GET  /api/adducts/default.tsv  asari's adduct lists, as a template for a user adduct table
     GET  /api/schema               subcommands, workflows, parameters (from installed asari)
     POST /api/plan                 validate a run request; returns the asari command and YAML
     POST /api/jobs                 queue a run (any subcommand)
@@ -98,9 +99,11 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
     @app.get("/api/info")
     def info():
         import asari
+        import khipu
         return {
             "version": __version__,
             "asari_version": asari.__version__,
+            "khipu_version": getattr(khipu, "__version__", "?"),
             "cpu_count": os.cpu_count(),
             "default_output_dir": str(paths.default_results_dir()),
             "platform": sys.platform,
@@ -110,6 +113,13 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
     def schema():
         from asari_desktop.schema import get_schema
         return get_schema()
+
+    @app.get("/api/adducts/default.tsv", response_class=PlainTextResponse)
+    def default_adducts():
+        """asari's adduct lists as an editable table, a starting point for a user table."""
+        from asari_desktop.adducts import default_tsv
+        return PlainTextResponse(default_tsv(), media_type="text/tab-separated-values",
+                                 headers={"Content-Disposition": 'attachment; filename="asari_adducts.tsv"'})
 
     @app.get("/api/ping")
     def ping():
@@ -155,7 +165,7 @@ def create_app(manager: JobManager, token: str, on_quit) -> FastAPI:
         try:
             p = manager.plan(request_dict(body))
             return {"ok": True, "command": p["command"], "yaml": p["yaml"],
-                    "n_inputs": p["n_inputs"]}
+                    "n_inputs": p["n_inputs"], "notes": p["notes"]}
         except RequestError as e:
             return {"ok": False, "error": str(e)}
 

@@ -46,7 +46,6 @@ function duration(a, b) {
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 2 ** 20).toFixed(1)} MB`);
 const basename = (p) => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
-const dirname = (p) => (p || "").replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "");
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const subLabel = (s) => state.schema.subcommands[s]?.label || s;
 const wfLabel = (w) => (w ? state.schema.workflows[w]?.label || w : "");
@@ -135,7 +134,7 @@ function renderForm() {
   const f = state.form, sc = state.schema, sub = sc.subcommands[f.subcommand];
   // subcommand tabs
   $("#sub-tabs").replaceChildren(...Object.entries(sc.subcommands).map(([k, s]) =>
-    h("button", { role: "tab", "aria-selected": String(k === f.subcommand), text: s.label,
+    h("button", { role: "tab", "aria-selected": String(k === f.subcommand), text: s.label, class: s.standalone ? "standalone" : null,
       onclick: () => { if (k !== f.subcommand) { state.form = newForm(k, { output_dir: f.output_dir, values: f.values, workflow: f.workflow }); state.scan = null; renderForm(); } } })));
   $("#sub-summary").textContent = sub.summary;
   // workflows
@@ -386,7 +385,9 @@ function paramRow(p) {
         if (runs.length) fromRuns = h("select", { onchange: (e) => { if (e.target.value) { input.value = e.target.value; onValue(e.target.value, false); } } },
           h("option", { value: "", text: `From a previous run (${runs.length})…` }), ...runs.map(runOption));
       }
-      ctl = h("div", {}, h("div", { class: "row" }, input, h("button", { type: "button", class: "small", text: "Browse…", onclick: pick })), fromRuns);
+      const template = p.key === "adduct_table" ? h("a", { class: "small-link", href: "/api/adducts/default.tsv", download: "asari_adducts.tsv",
+        text: "Download asari's adduct table (to edit)" }) : null;
+      ctl = h("div", {}, h("div", { class: "row" }, input, h("button", { type: "button", class: "small", text: "Browse…", onclick: pick })), fromRuns, template);
       break;
     }
     default:
@@ -397,7 +398,8 @@ function paramRow(p) {
   const help = h("div", { class: "phelp", text: p.help || "", title: p.help || "",
     onclick: (e) => e.currentTarget.classList.toggle("open") });
   row.append(
-    h("div", { class: "plabel" }, p.label, h("span", { class: "pkey", text: p.cli_flag || p.key, title: "asari parameter" })),
+    h("div", { class: "plabel" }, p.label, p.app_option ? h("span", { class: "pkey", text: "app option", title: "Applied by Asari Desktop; not an asari parameter" })
+      : h("span", { class: "pkey", text: p.cli_flag || p.key, title: "asari parameter" })),
     h("div", { class: "pctl" }, ctl, defText && p.type !== "bool" ? h("div", { class: "pnote", text: defText }) : null),
     h("button", { class: "reset-btn preset", type: "button", title: "Reset to default", text: "↺",
       onclick: () => { delete state.form.values[p.key]; renderParams(); schedulePlan(); } }),
@@ -447,7 +449,7 @@ async function updatePlan() {
     $("#cmd-status").textContent = r.ok ? "" : `— ${r.error}`;
     $("#cmd-status").className = r.ok ? "hint" : "error";
     $("#cmd-preview").textContent = r.ok ? r.command : "";
-    $("#yaml-preview").textContent = r.ok && r.yaml ? r.yaml : "";
+    $("#yaml-preview").textContent = r.ok ? [r.yaml, ...(r.notes || []).map((n) => "# " + n)].filter(Boolean).join("\n") : "";
   } catch (e) { $("#cmd-status").textContent = `— ${e.message}`; }
 }
 
@@ -482,38 +484,6 @@ function renderJobHead(j) {
   const active = j.status === "QUEUED" || j.status === "PROCESSING";
   $("#cancel-btn").hidden = !active;
   $("#reveal-btn").disabled = !j.project_dir;
-  renderNextSteps(j);
-}
-
-function nextSteps(j) {
-  if (j.status !== "COMPLETED") return [];
-  const o = j.outputs || [], wf = j.workflow, dir = j.project_dir, steps = [];
-  const go = (sub, workflow, inputs, values = {}) => () =>
-    openForm(newForm(sub, { workflow, inputs, values, output_dir: j.output_dir, name: j.name }));
-  if (j.subcommand === "peek") steps.push(["Process this folder", go("process", "LC", [dirname(j.inputs[0])])]);
-  if (o.includes("feature_table") && j.subcommand !== "annotate") {
-    if (wf === "GC") {
-      steps.push(["Deconvolute (pseudospectra)", go("deconvolute", "GC", [dir])]);
-      steps.push(["Annotate feature table", go("annotate", "GC", [dir])]);
-    } else if (wf !== "DIMS") {
-      steps.push(["Deconvolute (khipu)", go("deconvolute", wf === "LCMSMS" ? "LCMSMS" : "LC", [dir])]);
-      steps.push(["Annotate (MS1)", go("annotate", "LC", [dir], { search_algorithm: "mz" })]);
-    }
-    if (["LC", "GC"].includes(wf)) steps.push(["Join with other runs", go("join", wf, [dir])]);
-  }
-  if (o.includes("ms2_spectra")) steps.push(["Annotate MS/MS", go("annotate", wf === "MSMS" ? "MSMS" : "LCMSMS", [dir])]);
-  if (o.includes("khipus")) steps.push(["Annotate with this pre-annotation",
-    go("annotate", "LC", [j.inputs[0]], { search_algorithm: "mz", preannotation: dir })]);
-  if (o.includes("pseudospectra")) steps.push(["Annotate pseudospectra", go("annotate", "GC", [dir], { search_algorithm: "forward" })]);
-  if (o.includes("annotation")) steps.push(["Combine annotations (Join)",
-    go("join", wf === "GC" ? "GC" : wf === "MSMS" ? "LCMSMS" : wf, [dir], { join_algorithm: "annotation_combine" })]);
-  return steps;
-}
-
-function renderNextSteps(j) {
-  const steps = nextSteps(j);
-  $("#next-steps").hidden = !steps.length;
-  $("#next-buttons").replaceChildren(...steps.map(([label, fn]) => h("button", { text: label, onclick: fn })));
 }
 
 function selectTab(tab) {
@@ -679,7 +649,7 @@ function renderDashboard(p) {
 async function init() {
   [state.info, state.schema] = await Promise.all([api("/info"), api("/schema")]);
   state.idx = Object.fromEntries(state.schema.params.map((p) => [p.key, p]));
-  $("#versions").textContent = `app ${state.info.version} · asari ${state.info.asari_version}`;
+  $("#versions").textContent = `app ${state.info.version} · asari ${state.info.asari_version} · khipu ${state.info.khipu_version}`;
 
   $("#new-btn").onclick = () => openForm();
   $("#start-btn").onclick = startRun;

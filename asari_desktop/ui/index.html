@@ -98,10 +98,6 @@
           <button id="clone-btn">Run again…</button>
           <button id="delete-btn" class="danger-ghost">Delete…</button>
         </div>
-        <div class="next-steps" id="next-steps" hidden>
-          <span class="label">Next:</span>
-          <span id="next-buttons"></span>
-        </div>
 
         <div class="tabs" id="job-tabs" role="tablist">
           <button data-tab="overview">Overview</button>
@@ -153,13 +149,15 @@
       <section id="welcome">
         <h2>Welcome</h2>
         <p>Asari processes mass spectrometry metabolomics data on your own computer.</p>
-        <ol class="steps">
+        <p>Each asari subcommand is a separate step, run on its own inputs and in any order:</p>
+        <ul class="steps">
           <li><strong>Process</strong> mzML files into a feature table (LC-MS, GC-MS, LC-MS/MS, MS/MS, direct infusion).</li>
-          <li><strong>Deconvolute</strong> features into empirical compounds or pseudospectra.</li>
-          <li><strong>Annotate</strong> against a compound database or spectral library.</li>
-          <li><strong>Join</strong> several runs, or combine annotations.</li>
-        </ol>
-        <p>Start with <strong>+ New run</strong>. A finished run offers the next steps.</p>
+          <li><strong>Deconvolute</strong> a feature table into empirical compounds or pseudospectra.</li>
+          <li><strong>Annotate</strong> features or spectra against a compound database or spectral library.</li>
+          <li><strong>Join</strong> several feature tables, or combine annotations.</li>
+          <li><strong>Peek</strong> at a single mzML file: scan statistics and suggested parameters.</li>
+        </ul>
+        <p>Start with <strong>+ New run</strong>. Inputs can be files or folders, or results of earlier runs.</p>
       </section>
     </main>
   </div>

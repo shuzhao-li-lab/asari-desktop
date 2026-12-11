@@ -279,6 +279,9 @@ class JobManager:
 
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "ASARI_DESKTOP_WORKER": "1",
                "ASARI_DESKTOP_LOG": str(self.log_path(job_id))}
+        adducts = self.job_dir(job_id) / "adducts.tsv"
+        if adducts.exists():
+            env["ASARI_DESKTOP_ADDUCTS"] = str(adducts)
         if not getattr(sys, "frozen", False):     # dev: make the package importable from cwd=out_dir
             pkg_root = str(Path(__file__).resolve().parent.parent)
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [pkg_root, env.get("PYTHONPATH")]))

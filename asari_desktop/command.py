@@ -1,5 +1,8 @@
 """Turn a run request from the UI into an asari command and parameter file.
 
+A user adduct table (adduct_table) is not an asari option: it is checked here, copied
+into the job folder as adducts.tsv and applied by the worker (see adducts.py).
+
 Values the user changed go into a YAML parameter file (`asari -p`), not CLI
 flags, because in asari 2.1.18:
 - `--ppm` is recorded but not applied (mz_tolerance_ppm stays 5);
@@ -16,6 +19,7 @@ from pathlib import Path
 
 import yaml
 
+from asari_desktop import adducts
 from asari_desktop.jobs import list_mzml
 from asari_desktop.schema import SUBCOMMANDS, applies, param_index
 
@@ -151,7 +155,7 @@ def resolve_input(subcommand, workflow, values, path) -> str:
             if not any(os.path.exists(os.path.join(path, f))
                        for f in ("ms2_spectra.json", "ms2_spectra.msp")):
                 raise RequestError(f"No ms2_spectra.json or .msp in {path}: "
-                                   "use a Process result of the LC-MS/MS or MS/MS workflow")
+                                   "choose a folder with MS/MS spectra, or the spectra file")
     return path
 
 
@@ -217,9 +221,19 @@ def build(job_dir: Path, req: dict) -> dict:
     output_dir = str(Path(req["output_dir"]).expanduser())
     args += ["-o", output_dir, "-j", req["name"]]
 
+    notes = []
     yaml_values = {}
     for key, v in values.items():
-        if key in CLI_FLAGS and _asari_version() >= CLI_FIXED_IN.get(key, (0,)):
+        if key == "adduct_table":
+            # Not an asari option: the worker applies it (adducts.py). Copied, so the run
+            # keeps the table it used even if the user's file changes later.
+            try:
+                adducts.write(adducts.parse(v), job_dir / "adducts.tsv")
+            except adducts.AdductTableError as e:
+                raise RequestError(str(e))
+            notes.append(f"Adduct table {v} is applied by Asari Desktop "
+                         "(the asari command line has no option for it).")
+        elif key in CLI_FLAGS and _asari_version() >= CLI_FIXED_IN.get(key, (0,)):
             args += [CLI_FLAGS[key], _num(v)]
         elif key == "multicores":
             args += ["-c", str(v)]
@@ -235,4 +249,4 @@ def build(job_dir: Path, req: dict) -> dict:
         args += ["-p", str(pfile)]
 
     return {"args": args, "command": shlex.join(["asari", *args]), "yaml": yaml_text,
-            "values": values, "n_inputs": n_inputs, "workflow": wf}
+            "values": values, "n_inputs": n_inputs, "workflow": wf, "notes": notes}
